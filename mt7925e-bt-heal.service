@@ -2,10 +2,10 @@
 Description=MT7925e Bluetooth Heal Service
 Documentation=https://github.com/moolooite/mt7925e-bt-heal
 After=bluetooth.service
-Wants=bluetooth.service
 
 [Service]
 Type=oneshot
+Environment=MT7925E_BT_HEAL_AUTO=1
 ExecStart=/usr/bin/mt7925e-bt-heal.sh
 
 [Install]
