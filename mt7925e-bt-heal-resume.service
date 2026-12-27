@@ -1,0 +1,11 @@
+[Unit]
+Description=Run MT7925e Bluetooth Heal after resume
+Documentation=https://github.com/moolooite/mt7925e-bt-heal
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=oneshot
+ExecStart=systemctl start --no-block mt7925e-bt-heal.service
+
+[Install]
+WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
