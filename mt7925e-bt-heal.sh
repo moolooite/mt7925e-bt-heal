@@ -13,14 +13,13 @@ say() {
 
 usage() {
     echo "Usage: ${0##*/} [--install|--uninstall|--logs]"
-    echo "  No arguments: Perform Bluetooth fix now (reload modules if needed)."
-    echo "  --install   : Install and enable mt7925e-bt-heal service (runs fix at boot and after resume)."
-    echo "  --uninstall : Disable service and remove installed files."
-    echo "  --logs      : Show recent journal logs from mt7925e-bt-heal service."
+    echo "  No arguments: Check Bluetooth now and fix it if needed."
+    echo "  --install   : Install the service (checks at boot and after sleep)."
+    echo "  --uninstall : Remove the service and installed files."
+    echo "  --logs      : Show recent logs."
 }
 
-# Read settings line by line instead of running the file as a script,
-# so a typo costs one setting and not the whole tool.
+# Read the settings without running the file, so a typo can't break the script
 load_config() {
     local line key value
     if [[ -f "$CONFIG_FILE" ]]; then
@@ -73,8 +72,8 @@ card_present() {
     return 1
 }
 
-# A plugged-in dongle says nothing about the built-in card. Only skip an adapter
-# when it sits in an external port and isn't from a vendor that makes these cards.
+# True for USB dongles: plugged into an external port and not from a vendor
+# that makes these cards
 is_dongle() {
     local usb
     usb="$(readlink -f "/sys/class/bluetooth/$1/device")/.."
@@ -88,10 +87,9 @@ is_dongle() {
 # Sets BT_STATE:
 #   missing - the kernel doesn't list the card's adapter
 #   dead    - it's listed, but never finished starting up
-#   unknown - it's listed, but the Bluetooth service isn't there to ask
-#   ok      - it's listed and the Bluetooth service can use it
-# The kernel lists an adapter before starting it and keeps it listed if that
-# fails. BlueZ only picks it up once startup has succeeded.
+#   unknown - it's listed, but bluetooth.service isn't running or answering
+#   ok      - it's listed and bluetooth.service can use it
+# The kernel keeps an adapter listed even if it failed to start, so ask BlueZ too.
 check_bt() {
     local path name objects="" asked=0
     BT_STATE=missing
@@ -117,8 +115,8 @@ check_bt() {
     done
 }
 
-# Wait up to $1 seconds for a working adapter. An adapter we can't ask about
-# counts once the time is up.
+# Wait up to $1 seconds for a working adapter. "unknown" counts as working once
+# time is up.
 wait_for_bt() {
     local end=$((SECONDS + $1))
     while true; do
@@ -130,8 +128,7 @@ wait_for_bt() {
     [[ "$BT_STATE" == unknown ]]
 }
 
-# After resume the old adapter can still be listed for a moment before it drops
-# off, so look a second time before believing it.
+# After resume the adapter can show up and then drop off, so check twice
 bt_works() {
     wait_for_bt "$1" || return 1
     sleep 3
@@ -148,8 +145,8 @@ bluetooth_turned_off() {
 
 do_install() {
     local target=/usr/bin/mt7925e-bt-heal.sh
-    say "Installing service and enabling automatic fix..."
-    # Image-based distros (Silverblue, Bazzite...) have a read-only /usr but a writable /usr/local
+    say "Installing..."
+    # /usr is read-only on Silverblue, Bazzite etc.
     [[ -w /usr/bin ]] || target=/usr/local/bin/mt7925e-bt-heal.sh
     if ! [[ "$0" -ef "$target" ]]; then
         install -D -m 755 "$0" "$target"
@@ -213,25 +210,25 @@ EOF
     if [[ -f /etc/systemd/system/mt7925e-bt-heal-resume.service ]]; then
         systemctl enable mt7925e-bt-heal-resume.service
     fi
-    say "Installation complete. Service enabled at boot and on resume."
+    say "Installed. Bluetooth will be checked at boot and after sleep."
 
     if ! card_present; then
-        say "Warning: no MT7925e card found in this machine, so the service won't do anything."
+        say "Warning: no MT7925e card found, so it won't do anything on this machine."
         return
     fi
-    say "Checking Bluetooth now. This can take a minute, and Wi-Fi may drop briefly."
+    say "Checking Bluetooth now. This can take a minute and Wi-Fi may drop."
     rm -f /run/mt7925e-bt-heal.failed
     if systemctl start mt7925e-bt-heal.service; then
-        say "Check finished. See the result with: sudo $target --logs"
+        say "Done. To see the result: sudo $target --logs"
     else
-        say "Installed, but Bluetooth isn't working yet. See why with: sudo $target --logs"
-        say "Shutting down fully and starting again may help."
+        say "Bluetooth still isn't working. To see the logs: sudo $target --logs"
+        say "Try shutting down fully and starting again."
     fi
 }
 
 do_uninstall() {
     local unit
-    say "Removing service and associated files..."
+    say "Uninstalling..."
     for unit in mt7925e-bt-heal.service mt7925e-bt-heal-resume.service; do
         systemctl stop "$unit" 2>/dev/null || true
         systemctl disable "$unit" 2>/dev/null || true
@@ -244,7 +241,7 @@ do_uninstall() {
     rm -f /usr/local/bin/mt7925e-bt-heal.sh
     rm -f /run/mt7925e-bt-heal.failed
     systemctl daemon-reload
-    say "Uninstallation complete. (Note: $CONFIG_FILE not removed.)"
+    say "Uninstalled. Your settings are still in $CONFIG_FILE."
 }
 
 do_heal() {
@@ -256,7 +253,7 @@ do_heal() {
         return 0
     fi
     if bluetooth_turned_off; then
-        say "bluetooth.service is disabled, so Bluetooth looks turned off on purpose. Nothing to do."
+        say "bluetooth.service is disabled. Nothing to do."
         say "To turn it on: sudo systemctl enable --now bluetooth.service"
         return 0
     fi
@@ -266,15 +263,14 @@ do_heal() {
         if [[ "$BT_STATE" == ok ]]; then
             say "Bluetooth adapter is working. No action needed."
         else
-            say "Bluetooth adapter is present, but the Bluetooth service isn't answering, so it can't be checked further. No action taken."
+            say "Bluetooth adapter is there, but bluetooth.service isn't answering. Leaving it alone."
         fi
         return 0
     fi
 
-    # An adapter that's switched off in the BIOS looks the same as one that vanished.
-    # If a reload already failed to find it since boot, don't drop Wi-Fi at every resume.
+    # Reloading didn't bring it back earlier, so don't drop Wi-Fi at every resume
     if [[ "$BT_STATE" == missing && -n "$MT7925E_BT_HEAL_AUTO" && -e "$FAILED_MARK" ]]; then
-        say "Bluetooth adapter still missing, and reloading didn't help earlier. Not trying again until the next boot."
+        say "Bluetooth adapter is still missing and reloading didn't help last time. Not trying again until you reboot."
         return 0
     fi
 
